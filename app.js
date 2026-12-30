@@ -93,14 +93,17 @@ const covers = (r, c, d) => r.cov.get(c.rota_id)?.has(c.division_id + d);
 let es, pend = false; const busy = () => locked();
 function sync() {
   if (SNAP) return; es?.close(); es = new EventSource('/api/events');
-  es.onmessage = e => { if (S.boot && +e.data > S.boot.rev && !busy()) refresh(); }; // أثناء حفظ من هذا الجهاز تصل البيانات مع رده
+  es.onmessage = e => { if (!S.boot || busy()) return; if (+e.data > S.boot.rev) { refresh(); return !typing(); } return LF?.check(gets.filter(p => !p.startsWith('/schedule'))); }; // rev: تغير ما يراه الجميع. ep: أي حفظ آخر، كتعديل مسودة
+  // أثناء حفظ من هذا الجهاز تصل البيانات مع رده
   // أُنهيت الجلسة من جهاز آخر: طلب واحد يؤكد ذلك فتُمسح البيانات من الشاشة وتظهر صفحة الدخول
   const check = () => { if (S.boot) api('/bootstrap').then(() => { if (S.boot) sync(); }).catch(e => { if (e.status !== 401) setTimeout(check, 8000); }); };
   es.addEventListener('device', async () => { toast('طلب جهاز جديد بانتظار موافقتك'); if (dlg.open) pend = true; else if (route()[0] === 'admin') { await loadBoot(); render(true); } });
   es.addEventListener('bye', () => { es.close(); check(); }); es.onerror = () => { if (es.readyState === 2) setTimeout(check, 3000); };
 }
+/** لا يُعاد الرسم فوق نافذة مفتوحة أو كتابة لم تُحفظ. يُعاد لاحقًا */
+const typing = () => dlg.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '') || [...document.querySelectorAll('main form[data-form] input')].some(x => /checkbox|radio/.test(x.type) ? x.checked !== x.defaultChecked : x.type !== 'file' && x.value !== x.defaultValue);
 async function refresh() {
-  if (!S.boot || SNAP) return; if (dlg.open || /INPUT|SELECT/.test(document.activeElement?.tagName || '')) { pend = true; return; } pend = false;
+  if (!S.boot || SNAP) return; if (typing()) { pend = true; return; } pend = false;
   try { const old = S.boot.rev; await loadBoot(); await render(true); if (S.boot.rev !== old && !tEl.classList.contains('on')) toast('وصل تحديث جديد'); } catch (e) { if (!e.offline) toast(e.message, 1); }
 }
 dlg.addEventListener('close', () => { if (pend) refresh(); }); document.addEventListener('focusout', () => setTimeout(() => { if (pend) refresh(); }, 200));
@@ -638,9 +641,9 @@ async function paint(keep) {
   if (!S.boot) return; const [pg] = route(), my = ++seq, app = $('#app'); app.className = 'in';
   if (!$('nav', app)) app.innerHTML = '<nav class="tabs" aria-label="التنقل الرئيسي"></nav><main tabindex="-1"></main>';
   const sm = !matchMedia('(min-width:960px)').matches, cur = sm && ['admin', 'stats'].includes(pg) ? 'settings' : pg; $('nav', app).innerHTML = val(h`<a class="brand" href="#/home"><img src="${SNAP?.icon || 'app-192.png'}" alt=""><span class="en">ROTA V11 TEST</span></a>${TABS.filter(x => x[3] !== 2 || editor()).map(([k, t, i, w]) => h`<a class="${w ? 'wd' : ''}" href="#/${k}" ${new Html(k === cur ? 'aria-current="page"' : '')}><span>${ic(k === cur ? i + '!' : i)}</span><span>${t}</span></a>`)}<div class="who">${me().name}<br>${C.ROLES[me().role]}</div>`);
-  const main = $('main', app), key = here().split('?')[0], tw = $('.tw', main), pos = keep && [scrollY, tw?.scrollTop, tw?.scrollLeft]; if (!keep && key !== last) main.innerHTML = '<div class="spin" role="status" aria-label="جارٍ التحميل"></div>';
+  const main = $('main', app), key = here().split('?')[0], tw = $('.tw', main); if (!keep && key !== last) main.innerHTML = '<div class="spin" role="status" aria-label="جارٍ التحميل"></div>';
   const n0 = !keep && last && performance.now(); let out; const g = gets = []; g.rec = 1; swr = !keep; try { const w = (PAGES[pg] || home)(); swr = false; out = await w; g.rec = 0; } catch (e) { out = h`<div class="wrap"><div class="card">${empty('warn', e.message, e.offline ? 'لم تُفتح هذه الصفحة من قبل على هذا الجهاز، فلا نسخة محفوظة منها' : '', h`<p style="margin-top:14px"><button class="btn" data-act="retry">إعادة المحاولة</button></p>`)}</div></div>`; if (e.status === 401) return; }
-  if (my !== seq) return painting; const q0 = keep && $('#q')?.value, un = $$n('.un-card'); main.innerHTML = val(out); if (keep && un && un !== $$n('.un-card')) calm = Date.now() + 1000; if (!keep && key !== last) { main.classList.remove('in'); void main.offsetWidth; main.classList.add('in'); } if (q0 && $('#q')) { $('#q').value = q0; $('#q').dispatchEvent(new Event('input', { bubbles: true })); } document.title = ($('h1', main)?.textContent || '') + ' | ROTA V11 TEST';
+  if (my !== seq) return painting; const q0 = keep && $('#q')?.value, un = $$n('.un-card'), pos = keep && [scrollY, tw?.scrollTop, tw?.scrollLeft]; main.innerHTML = val(out); if (keep && un && un !== $$n('.un-card')) calm = Date.now() + 1000; if (!keep && key !== last) { main.classList.remove('in'); void main.offsetWidth; main.classList.add('in'); } if (q0 && $('#q')) { $('#q').value = q0; $('#q').dispatchEvent(new Event('input', { bubbles: true })); } document.title = ($('h1', main)?.textContent || '') + ' | ROTA V11 TEST';
   if (n0) TM.nav = Math.round(performance.now() - n0);
   if (pos) { scrollTo(0, pos[0]); const n = $('.tw', main); if (n) { n.scrollTop = pos[1] || 0; n.scrollLeft = pos[2] || 0; } } else if (key !== last) scrollTo(0, 0); last = key;
   for (const c of document.querySelectorAll('.chips')) { const a = $('[aria-pressed=true]', c); if (a && c.scrollWidth > c.clientWidth) c.scrollLeft = a.offsetLeft - c.clientWidth / 2 + a.offsetWidth / 2; }
@@ -744,7 +747,7 @@ function ahead() {
   const [pg, sub, id] = route(), n = now(), r = (a, b) => `/schedule?from=${a}&to=${b}`; if (pg === 'admin') return sub === 'rota' ? ['/rotas/' + +id] : sub ? [] : ['/rotas', '/conflicts'];
   if (!['home', 'doctors', 'departments'].includes(pg)) return []; const [cd] = C.clinicalDay(n); return pg === 'doctors' ? [r(C.addDays(n.date, -1), C.addDays(n.date, 21))] : [r(C.addDays(cd, -1), C.addDays(cd, 1))];
 }
-addEventListener('rota-fresh', e => { const p = e.detail.slice(4), b = p === '/bootstrap'; if (!S.boot || (!b && !gets.includes(p)) || busy()) return; if (dlg.open || /INPUT|SELECT/.test(document.activeElement?.tagName || '')) { pend = true; return; } if (b) return void loadBoot().then(() => render(true)).catch(() => {}); S.sched.clear(); render(true); });
+addEventListener('rota-fresh', e => { const p = e.detail.slice(4), b = p === '/bootstrap'; if (!S.boot || (!b && !gets.includes(p)) || busy()) return; if (typing()) { pend = true; return; } if (b) return void loadBoot().then(() => render(true)).catch(() => {}); S.sched.clear(); render(true); });
 async function start() {
   clearTimeout(wt);
   const app = $('#app'); app.className = ''; app.innerHTML = '<div class="wrap" role="status" style="padding-top:20vh;text-align:center"><div class="spin" aria-hidden="true"></div><p class="mut">جارٍ تحميل التطبيق…</p></div>';

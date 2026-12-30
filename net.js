@@ -9,7 +9,7 @@
   const fresh = new Map(), kept = new Map(), flying = new Map(); let sure = 0, gen = 0;
   const day = () => new Date(Date.now() + skew + 108e5).toISOString().slice(0, 10), keep = (u, b, ep) => { if (kept.size > 40) drop([...kept].filter(([x]) => x !== BOOT).sort((a, b) => a[1].t - b[1].t)[0][0]); if (ep < top_) return; const k = { b, ep, t: Date.now(), at: Date.now(), d: day() }; kept.set(u, k); store(u, k); };
   /* رقم النسخة يتقدم عند تسليم البيانات للشاشة لا عند وصولها: قراءة في الخلفية لا تخفي تعارضًا عن نافذة تعديل مفتوحة. وساعة الخادم في bootstrap تُقدَّم بقدر عمر الرد */
-  const give = (u, b, ep, at) => { base.set(u.split('?')[0], ep); if (u === BOOT) { const x = /"user":\{"id":(\d+)/.exec(b); if (x && uid !== +x[1]) { uid = +x[1]; tell(); if (waits().length) soon(1500); } } return json(200, u === BOOT && at ? b.replace(/"now":(\d{13})/, (_, n) => '"now":' + (+n + Date.now() - at)) : overlay(u, b)); };
+  const given = new Map(), give = (u, b, ep, at) => { base.set(u.split('?')[0], ep); given.set(u, b); if (u === BOOT) { const x = /"user":\{"id":(\d+)/.exec(b); if (x && uid !== +x[1]) { uid = +x[1]; tell(); if (waits().length) soon(1500); } } return json(200, u === BOOT && at ? b.replace(/"now":(\d{13})/, (_, n) => '"now":' + (+n + Date.now() - at)) : overlay(u, b)); };
   const old = u => { const k = kept.get(u); if (k && Date.now() - Math.max(k.t, k.ep === top_ ? sure : 0) < DAY) return k; if (k) drop(u); }, plus = (p, k, v) => p + (p.includes('?') ? '&' : '?') + k + '=' + v;
   const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
   /* ---------- مفتاح الجهاز ورمز الجلسة ---------- */
@@ -93,6 +93,12 @@
   const singles = async (u, cells) => { const l = []; for (const c of cells) { try { const g = await ask('GET', u), v = JSON.parse(g.b), now = v.shifts.filter(x => x.column_id === c.column_id && x.date === c.date).map(x => x.doctor_id ?? x.raw_name); base.set(u, g.ep); if (same(now, c.doctor_ids)) { l.push({ r: 'same' }); continue; } if (![c.was, ...c.tried].some(x => same(x, now))) { l.push({ r: 'conflict', cell: now }); continue; } const o = await ask('PUT', u + '/cell', JSON.stringify({ column_id: c.column_id, date: c.date, doctor_ids: c.doctor_ids })); l.push(o.st === 200 ? { r: 'ok' } : o.e ? { r: 'wait' } : { r: 'error', error: JSON.parse(o.b).error }); } catch { l.push({ r: 'wait' }); } } drop(u); return l; };
   const flush = async id => { for (let i = 0; i < 3 && waits(id).length; i++) { clearTimeout(timer); await pump(); if (off) break; } return !waits(id).length; };
   window.ROTA_LF = {
+    /** رقم الحفظ ep تقدم من جهاز آخر: تُقرأ الصفحات المعروضة الأقدم منه في الخلفية، ولا تُرسم إلا إن اختلفت. ما تأجل رسمه يُعاد في السؤال التالي. تعيد صحيحًا إن وُجد جديد */
+    check(paths) {
+      const l = paths.map(p => '/api' + p).filter(u => kept.has(u)), late = l.filter(u => kept.get(u).ep < top_ && !flying.has(u)); if (waits().some(o => o.send)) return false; // حفظ هذا الجهاز في الطريق، ورده يحمل الجديد
+      if (late.length) again(late[0], late.length > 1 ? ['_x', encodeURIComponent(late.slice(1).join(','))] : null, kept.get(late[0]));
+      for (const u of l) if (!late.includes(u) && kept.get(u).ep === top_ && given.has(u) && given.get(u) !== kept.get(u).b) emit('rota-fresh', u); return late.length > 0;
+    },
     /** يعيد: 1 دخل القائمة، 0 لا تغيير، null لا مخزن دائم فيُستخدم الحفظ المباشر */
     async cell(rota, c, text) {
       await ready; if (!akey || uid == null) return null; const at = x => x.rota === rota && x.column_id === c.column_id && x.date === c.date;
@@ -105,7 +111,7 @@
     now() { tries = 0; soon(0); }, flush, state: () => ({ wait: waits(), bad: mine().filter(o => o.bad), off, busy: flight > 0 || !!pumping, at: okAt, last, disk: !!akey }),
     async clear() { Q = Q.filter(o => o.uid !== uid); if (akey) { const l = (await every('q')).map(x => x[0]).filter(i => !Q.some(o => o.id === i)); await io('q', 'readwrite', s => { for (const i of l) s.delete(i); }); } forget(); uid = null; tell(); }
   };
-  addEventListener('online', () => { tries = 0; soon(0); }); addEventListener('offline', () => { off = true; tell(); }); document.addEventListener('visibilitychange', () => { if (!document.hidden && Q.length) { tries = 0; soon(0); } });
+  addEventListener('online', () => { tries = 0; soon(0); if (live) { live.miss = 0; live.go(); } }); addEventListener('offline', () => { off = true; tell(); }); document.addEventListener('visibilitychange', () => { if (!document.hidden && Q.length) { tries = 0; soon(0); } });
   /* ---------- إرسال موقّع ---------- */
   async function send(m, p, b, wait, s, n) {
     const [dev, k] = await Promise.all([get('dev'), get('tok')]), r = { v: 1, m, p, b: b ?? null, ua: navigator.userAgent, t: Date.now() + skew };
@@ -183,15 +189,19 @@
     return json(o.st, o.b);
   };
   /* ---------- التحديث بين الأجهزة: سؤال خفيف بدل البث المباشر ---------- */
-  let live = null; const EVERY = window.ROTA_PING || 20000;
+  /* كل 4 ثوانٍ أثناء الاستخدام أو وصول تعديلات، و16 بعد دقيقتين دون لمس، و120 بعد عشر دقائق، ولا سؤال والتطبيق مخفي. تعذر الاتصال يباعد السؤال حتى دقيقة.
+     السرعة الكاملة فقط مع خادم يعلن (lite) أن سؤاله لا يستهلك حصة الإعدادات اليومية. مع خادم أقدم: كل 20 ثانية كما كان */
+  let live = null; const EVERY = window.ROTA_PING || 4000;
   window.EventSource = class {
-    constructor() { live?.close(); live = this; this.readyState = 1; this.l = {}; this.used = Date.now(); this.pend = null; this.vis = () => { this.used = Date.now(); if (!document.hidden) this.go(); }; this.act = () => { const idle = Date.now() - this.used > 6e5; this.used = Date.now(); if (idle) this.go(); }; document.addEventListener('visibilitychange', this.vis); addEventListener('pointerdown', this.act); this.plan(); }
+    constructor() { live?.close(); live = this; this.readyState = 1; this.l = {}; this.used = Date.now(); this.pend = null; this.lite = 1; this.vis = () => { this.used = Date.now(); if (!document.hidden) this.go(); }; this.miss = 0; this.act = () => { const slow = this.gap() > this.base(); this.used = Date.now(); if (slow && !this.miss) this.go(); }; document.addEventListener('visibilitychange', this.vis); for (const n of ['pointerdown', 'keydown', 'wheel']) addEventListener(n, this.act, { passive: true }); this.plan(); }
     addEventListener(n, f) { this.l[n] = f; }
-    plan() { clearTimeout(this.t); if (this.readyState === 1) this.t = setTimeout(() => this.go(), Date.now() - this.used > 6e5 ? EVERY * 6 : EVERY); } // بعد 10 دقائق دون لمس يقل السؤال
+    base() { return this.lite ? EVERY : EVERY * 5; }
+    gap() { const i = Date.now() - this.used, b = this.base(); return Math.max(b, i > 6e5 ? EVERY * 30 : i > 12e4 ? EVERY * 4 : 0, this.miss && Math.min(EVERY * 15, b * 2 ** this.miss)); }
+    plan() { clearTimeout(this.t); if (this.readyState === 1) this.t = setTimeout(() => this.go(), this.gap()); }
     async go() {
       if (this.busy || this.readyState !== 1) return; clearTimeout(this.t); if (document.hidden) return this.plan(); this.busy = true;
-      try { const o = await ask('GET', '/api/ping'); if (this.readyState !== 1) return; if (o.st === 401) { this.l.bye?.({ data: '0' }); return; } if (o.st === 200) { this.onmessage?.({ data: String(o.rev) }); if (this.pend != null && o.pend > this.pend) this.l.device?.({ data: '1' }); this.pend = o.pend; } } catch { /* انقطاع عابر: السؤال التالي يعيد المحاولة */ } finally { this.busy = false; this.plan(); }
+      try { const o = await ask('GET', '/api/ping'); if (this.readyState !== 1) return; if (o.st === 401) { this.l.bye?.({ data: '0' }); return; } this.miss = o.st === 200 ? 0 : this.miss + 1; if (o.st === 200) { this.lite = o.lite; if (this.onmessage?.({ data: String(o.rev) })) this.used = Math.max(this.used, Date.now() - 6e4); /* تعديلات تصل الآن: يبقى السؤال سريعًا */ if (this.pend != null && o.pend > this.pend) this.l.device?.({ data: '1' }); this.pend = o.pend; } } catch { this.miss++; /* انقطاع عابر: السؤال التالي يعيد المحاولة */ } finally { this.busy = false; this.plan(); }
     }
-    close() { this.readyState = 2; clearTimeout(this.t); document.removeEventListener('visibilitychange', this.vis); removeEventListener('pointerdown', this.act); }
+    close() { this.readyState = 2; clearTimeout(this.t); document.removeEventListener('visibilitychange', this.vis); for (const n of ['pointerdown', 'keydown', 'wheel']) removeEventListener(n, this.act); }
   };
 })();
