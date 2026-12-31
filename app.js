@@ -72,9 +72,15 @@ let inv = 0; document.addEventListener('invalid', e => {
 document.getElementById('dlg').addEventListener('cancel', e => { if (locked()) e.preventDefault(); });
 let tt; const tEl = $('#toast'), toast = (m, err) => { if (job) job.told = 1; if (err && dlg.open) return dlgNote(m); const t = tEl; (dlg.open ? dlg : document.body).append(t); t.textContent = m; t.className = 'on' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => { t.className = ''; }, err ? 5000 : 3000); };
 const dlg = $('#dlg'); let onDlg = null;
-function modal(title, body, handler) { dlg.innerHTML = val(h`<div class="dh"><h2 id="dlgt">${title}</h2><button class="back" data-act="close" aria-label="إغلاق">${ic('x')}</button></div><div class="db">${body}</div>`); onDlg = handler || null; if (!dlg.open) dlg.showModal(); dlg.scrollTop = 0; }
+/* الضغطات: down وقت بدء الضغطة الحالية، shown الضغطة التي فتحت النافذة ووقت ظهورها. الرسم ينتظر رفع الإصبع، فلا يُستبدل الزر تحته وتضيع الضغطة */
+let down = 0, downOn = null, shown = null, upT; const up = () => { clearTimeout(upT); down = 0; }, lifted = async () => { while (down && performance.now() - down < 1500) await new Promise(r => setTimeout(r, 30)); };
+addEventListener('pointerdown', e => { clearTimeout(upT); down = performance.now(); downOn = { el: e.target, t: e.timeStamp, x: e.clientX, y: e.clientY }; }, true); addEventListener('pointerup', () => { clearTimeout(upT); upT = setTimeout(up, 60); }, true); addEventListener('pointercancel', up, true);
+/** ضغطة ثانية على الموضع نفسه من ضغطة مزدوجة تصل إلى النافذة لحظة ظهورها، قبل أن يراها المستخدم: لا تغلقها ولا تختار منها */
+addEventListener('click', e => { up(); if (e.isTrusted && e.detail && dlg.open && dlg.contains(e.target) && shown && downOn && shown.on !== downOn && downOn.t - shown.t < 400 && Math.hypot(downOn.x - shown.on.x, downOn.y - shown.on.y) < 24) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+function modal(title, body, handler) { dlg.innerHTML = val(h`<div class="dh"><h2 id="dlgt">${title}</h2><button class="back" data-act="close" aria-label="إغلاق">${ic('x')}</button></div><div class="db">${body}</div>`); onDlg = handler || null; if (!dlg.open) { dlg.showModal(); shown = downOn && { t: performance.now(), on: downOn }; } dlg.scrollTop = 0; }
 const closeDlg = () => { if (dlg.open) dlg.close(); if (dlg.contains(tEl)) document.body.append(tEl); };
-dlg.addEventListener('click', e => { if (e.target === dlg && !locked()) closeDlg(); });
+// الخلفية تغلق النافذة إن بدأت الضغطة عليها، ولم يكن في النافذة ما لم يُحفظ
+dlg.addEventListener('click', e => { if (e.target !== dlg || locked() || (e.detail && downOn && downOn.el !== dlg)) return; if (onDlg?.dirty?.() || edited('#dlg form input')) return dlgNote('لديك تغيير لم يُحفظ. احفظه، أو اضغط ✕ للإغلاق دون حفظ'); closeDlg(); });
 const confirmBox = (title, text, label, danger) => new Promise(r => { modal(title, h`<p class="mut">${text}</p><div class="row" style="margin-top:18px"><button class="btn ${danger ? 'd' : 'p'}" data-act="yes">${label}</button><button class="btn" data-act="close">إلغاء</button></div>`, { yes: () => { ok = true; closeDlg(); } }); let ok = false; dlg.addEventListener('close', () => r(ok), { once: true }); });
 
 /* ---------- الحالة والمزامنة ---------- */
@@ -93,22 +99,23 @@ const covers = (r, c, d) => r.cov.get(c.rota_id)?.has(c.division_id + d);
 let es, pend = false; const busy = () => locked();
 function sync() {
   if (SNAP) return; es?.close(); es = new EventSource('/api/events');
-  es.onmessage = e => { if (!S.boot || busy()) return; if (+e.data > S.boot.rev) { refresh(); return !typing(); } return LF?.check(gets.filter(p => !p.startsWith('/schedule'))); }; // rev: تغير ما يراه الجميع. ep: أي حفظ آخر، كتعديل مسودة
+  es.onmessage = e => { if (!S.boot || busy()) return; if (pend && !typing()) return void refresh(); if (+e.data > S.boot.rev) { refresh(); return !typing(); } return LF?.check(gets.filter(p => !p.startsWith('/schedule'))); }; // rev: تغير ما يراه الجميع. ep: أي حفظ آخر، كتعديل مسودة
   // أثناء حفظ من هذا الجهاز تصل البيانات مع رده
   // أُنهيت الجلسة من جهاز آخر: طلب واحد يؤكد ذلك فتُمسح البيانات من الشاشة وتظهر صفحة الدخول
   const check = () => { if (S.boot) api('/bootstrap').then(() => { if (S.boot) sync(); }).catch(e => { if (e.status !== 401) setTimeout(check, 8000); }); };
   es.addEventListener('device', async () => { toast('طلب جهاز جديد بانتظار موافقتك'); if (dlg.open) pend = true; else if (route()[0] === 'admin') { await loadBoot(); render(true); } });
   es.addEventListener('bye', () => { es.close(); check(); }); es.onerror = () => { if (es.readyState === 2) setTimeout(check, 3000); };
 }
+const edited = q => [...document.querySelectorAll(q)].some(x => /checkbox|radio/.test(x.type) ? x.checked !== x.defaultChecked : x.type !== 'file' && x.value !== x.defaultValue);
 /** لا يُعاد الرسم فوق نافذة مفتوحة أو كتابة لم تُحفظ. يُعاد لاحقًا */
-const typing = () => dlg.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '') || [...document.querySelectorAll('main form[data-form] input')].some(x => /checkbox|radio/.test(x.type) ? x.checked !== x.defaultChecked : x.type !== 'file' && x.value !== x.defaultValue);
+const typing = () => dlg.open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '') || edited('main form[data-form] input');
 async function refresh() {
   if (!S.boot || SNAP) return; if (typing()) { pend = true; return; } pend = false;
-  try { const old = S.boot.rev; await loadBoot(); await render(true); if (S.boot.rev !== old && !tEl.classList.contains('on')) toast('وصل تحديث جديد'); } catch (e) { if (!e.offline) toast(e.message, 1); }
+  try { const old = S.boot.rev; await loadBoot(); await render(true, 1); if (S.boot.rev !== old && !tEl.classList.contains('on')) toast('وصل تحديث جديد'); } catch (e) { if (!e.offline) toast(e.message, 1); }
 }
 dlg.addEventListener('close', () => { if (pend) refresh(); }); document.addEventListener('focusout', () => setTimeout(() => { if (pend) refresh(); }, 200));
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.boot && !SNAP) { sync(); render(true); } });
-setInterval(() => { if (S.boot && !document.hidden && !SNAP && route()[0] === 'home' && !dlg.open && document.activeElement?.tagName !== 'INPUT') render(true); }, 60e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.boot && !SNAP) { sync(); render(true, 1); } });
+setInterval(() => { if (S.boot && !document.hidden && !SNAP && route()[0] === 'home' && !dlg.open && document.activeElement?.tagName !== 'INPUT') render(true, 1); }, 60e3);
 
 /* ---------- أجزاء مشتركة ---------- */
 const dn = d => d ? d.name_ar || d.name_en : 'غير معروف', divName = c => S.divs.get(c.division_id)?.name_ar || c.division_name;
@@ -525,7 +532,7 @@ function cellOrder(c, date) {
 function picker(title, chosen, multi, done, { order, raw = [] } = {}) {
   let sel = [...chosen], rw = [...raw]; const none = q => h`<p class="pad sm mut">لا نتيجة لـ«${q}». جرّب جزءًا أقصر من الاسم</p>`, body = q => h`${multi ? h`<div class="row" style="margin-bottom:10px">${sel.length || rw.length ? h`${sel.map(i => h`<button class="chip" data-act="rm" data-id="${i}" aria-label="إزالة ${dn(S.docs.get(i))}">${dn(S.docs.get(i))} ✕</button>`)}${rw.map((x, i) => h`<button class="chip en" data-act="rmr" data-i="${i}" aria-label="إزالة ${x}">${x} ✕</button>`)}` : h`<span class="tag am">بدون مناوب</span>`}</div>${order ? sel.map(i => order.tag(S.docs.get(i))).map(t => t.length ? h`<p class="sm" style="margin:-4px 0 10px">${t}</p>` : '') : ''}` : ''}${(l => !l.length ? h`<div class="card">${none(q)}</div>` : order ? order.list(l) : h`<div class="card">${l.slice(0, 40).map(d => docItem(d, 'add'))}</div>`)(findDocs(q, [...S.docs.values()].filter(d => d.active && !sel.includes(d.id))))}`;
   const draw = () => { $('#pl', dlg).innerHTML = val(body($('#pq', dlg).value)); };
-  modal(title, h`<div class="search" style="margin-bottom:12px">${ic('search')}<input id="pq" type="search" placeholder="ابحث بالاسم أو الرمز" autocomplete="off" aria-label="بحث عن طبيب"></div>${multi ? h`<button class="btn p w" style="margin-bottom:12px" data-act="save">حفظ الخلية</button>` : ''}<div id="pl">${body('')}</div>`, { input: draw, add: t => { if (!multi) return done([t.dataset.id]); sel.push(t.dataset.id); rw = []; $('#pq', dlg).value = ''; draw(); dlg.scrollTop = 0; }, rmr: t => { rw.splice(t.dataset.i, 1); draw(); }, rm: t => { sel = sel.filter(x => x !== t.dataset.id); draw(); }, save: () => sel.join() === chosen.join() && rw.length === raw.length ? toast(sel.length || rw.length ? 'لم يتغير شيء في هذه الخلية' : 'لم تختر طبيبًا بعد. اضغط اسم الطبيب من القائمة ليظهر أعلاها، ثم احفظ', 1) : done(sel) });
+  modal(title, h`<div class="search" style="margin-bottom:12px">${ic('search')}<input id="pq" type="search" placeholder="ابحث بالاسم أو الرمز" autocomplete="off" aria-label="بحث عن طبيب"></div>${multi ? h`<button class="btn p w" style="margin-bottom:12px" data-act="save">حفظ الخلية</button>` : ''}<div id="pl">${body('')}</div>`, { input: draw, add: t => { if (!multi) return done([t.dataset.id]); sel.push(t.dataset.id); rw = []; $('#pq', dlg).value = ''; draw(); dlg.scrollTop = 0; }, rmr: t => { rw.splice(t.dataset.i, 1); draw(); }, rm: t => { sel = sel.filter(x => x !== t.dataset.id); draw(); }, dirty: () => multi && (sel.join() !== chosen.join() || rw.length !== raw.length), save: () => sel.join() === chosen.join() && rw.length === raw.length ? toast(sel.length || rw.length ? 'لم يتغير شيء في هذه الخلية' : 'لم تختر طبيبًا بعد. اضغط اسم الطبيب من القائمة ليظهر أعلاها، ثم احفظ', 1) : done(sel) });
 }
 const hm = m => m == null ? '' : C.fmtMin(m === C.DAY ? 1439 : m), toMin = s => s ? (x => x === 1439 ? C.DAY : x)(C.parseHM(s)) : null;
 function lineForm(c) {
@@ -636,14 +643,15 @@ let seq = 0, last = '';
 let calm = 0; // قائمة الأسماء تحركت، فلا تُحتسب لمسة وصلت قبل أن يراها المستخدم
 const $$n = q => document.querySelectorAll(q).length;
 /** من ينتظر render ينتظر الرسم الأخير فعلًا: رسم بدأ بعده (تحديث دوري) يحل محله، فلا تظهر رسالة النجاح قبل البيانات */
-var painting; function render(keep) { return painting = paint(keep); }
-async function paint(keep) {
-  if (!S.boot) return; const [pg] = route(), my = ++seq, app = $('#app'); app.className = 'in';
+/** bg: رسم لم يطلبه المستخدم. يؤجَّل إن كان يكتب أو فتح نافذة، ولو بدأ ذلك وقراءة البيانات في الطريق */
+var painting; function render(keep, bg) { return painting = paint(keep, bg); }
+async function paint(keep, bg) {
+  if (!S.boot) return; if (bg && typing()) { pend = true; return; } const rv = RV, [pg] = route(), my = ++seq, app = $('#app'); app.className = 'in';
   if (!$('nav', app)) app.innerHTML = '<nav class="tabs" aria-label="التنقل الرئيسي"></nav><main tabindex="-1"></main>';
-  const sm = !matchMedia('(min-width:960px)').matches, cur = sm && ['admin', 'stats'].includes(pg) ? 'settings' : pg; $('nav', app).innerHTML = val(h`<a class="brand" href="#/home"><img src="${SNAP?.icon || 'app-192.png'}" alt=""><span class="en">ROTA V11 TEST</span></a>${TABS.filter(x => x[3] !== 2 || editor()).map(([k, t, i, w]) => h`<a class="${w ? 'wd' : ''}" href="#/${k}" ${new Html(k === cur ? 'aria-current="page"' : '')}><span>${ic(k === cur ? i + '!' : i)}</span><span>${t}</span></a>`)}<div class="who">${me().name}<br>${C.ROLES[me().role]}</div>`);
+  const sm = !matchMedia('(min-width:960px)').matches, cur = sm && ['admin', 'stats'].includes(pg) ? 'settings' : pg; const nv = val(h`<a class="brand" href="#/home"><img src="${SNAP?.icon || 'app-192.png'}" alt=""><span class="en">ROTA V11 TEST</span></a>${TABS.filter(x => x[3] !== 2 || editor()).map(([k, t, i, w]) => h`<a class="${w ? 'wd' : ''}" href="#/${k}" ${new Html(k === cur ? 'aria-current="page"' : '')}><span>${ic(k === cur ? i + '!' : i)}</span><span>${t}</span></a>`)}<div class="who">${me().name}<br>${C.ROLES[me().role]}</div>`), nav = $('nav', app); if (nav.made !== nv) { nav.innerHTML = nv; nav.made = nv; }
   const main = $('main', app), key = here().split('?')[0], tw = $('.tw', main); if (!keep && key !== last) main.innerHTML = '<div class="spin" role="status" aria-label="جارٍ التحميل"></div>';
   const n0 = !keep && last && performance.now(); let out; const g = gets = []; g.rec = 1; swr = !keep; try { const w = (PAGES[pg] || home)(); swr = false; out = await w; g.rec = 0; } catch (e) { out = h`<div class="wrap"><div class="card">${empty('warn', e.message, e.offline ? 'لم تُفتح هذه الصفحة من قبل على هذا الجهاز، فلا نسخة محفوظة منها' : '', h`<p style="margin-top:14px"><button class="btn" data-act="retry">إعادة المحاولة</button></p>`)}</div></div>`; if (e.status === 401) return; }
-  if (my !== seq) return painting; const q0 = keep && $('#q')?.value, un = $$n('.un-card'), pos = keep && [scrollY, tw?.scrollTop, tw?.scrollLeft]; main.innerHTML = val(out); if (keep && un && un !== $$n('.un-card')) calm = Date.now() + 1000; if (!keep && key !== last) { main.classList.remove('in'); void main.offsetWidth; main.classList.add('in'); } if (q0 && $('#q')) { $('#q').value = q0; $('#q').dispatchEvent(new Event('input', { bubbles: true })); } document.title = ($('h1', main)?.textContent || '') + ' | ROTA V11 TEST';
+  if (my !== seq) return painting; if (keep) { await lifted(); if (my !== seq) return painting; if (bg && typing()) { RV = rv; pend = true; return; } } const q0 = keep && $('#q')?.value, un = $$n('.un-card'), pos = keep && [scrollY, tw?.scrollTop, tw?.scrollLeft]; main.innerHTML = val(out); if (keep && un && un !== $$n('.un-card')) calm = Date.now() + 1000; if (!keep && key !== last) { main.classList.remove('in'); void main.offsetWidth; main.classList.add('in'); } if (q0 && $('#q')) { $('#q').value = q0; $('#q').dispatchEvent(new Event('input', { bubbles: true })); } document.title = ($('h1', main)?.textContent || '') + ' | ROTA V11 TEST';
   if (n0) TM.nav = Math.round(performance.now() - n0);
   if (pos) { scrollTo(0, pos[0]); const n = $('.tw', main); if (n) { n.scrollTop = pos[1] || 0; n.scrollLeft = pos[2] || 0; } } else if (key !== last) scrollTo(0, 0); last = key;
   for (const c of document.querySelectorAll('.chips')) { const a = $('[aria-pressed=true]', c); if (a && c.scrollWidth > c.clientWidth) c.scrollLeft = a.offsetLeft - c.clientWidth / 2 + a.offsetWidth / 2; }
@@ -725,11 +733,11 @@ function syncBar() {
   const t = val(h`<button data-act="sync">${S.boot.demo ? 'V11 TEST · بيانات وهمية، ' : ''}${s.bad.length ? h`<b>${syncText()}</b>` : syncText()}</button>`); if (b.dataset.t !== t || !b.firstChild) { b.innerHTML = t; b.dataset.t = t; } const x = $('#syt'); if (x) x.textContent = syncText();
 }
 /** رسم من نسخة الجهاز وحدها، دون سؤال الخادم */
-const near = () => { loc = true; const p = render(true); loc = false; return p; };
+const near = bg => { loc = true; const p = render(true, bg); loc = false; return p; };
 const onRota = id => route()[1] === 'rota' && +route()[2] === id, names = l => l.map(i => S.docs.has(i) ? dn(S.docs.get(i)) : i).join('، ') || 'بدون مناوب';
 /** وصل جواب الخادم عن تعديلات الخلايا. هنا فقط تظهر رسالة الحفظ النهائية */
 let held = []; const settled = async ({ rota, good, bad }) => {
-  if (!S.boot) return; if (onRota(rota)) await near(); syncBar();
+  if (!S.boot) return; if (onRota(rota)) await near(1); syncBar();
   if (bad.length) return toast(bad[0].bad.cell ? `لم يُحفظ تعديلك على ${bad[0].text}: غيّرها مستخدم آخر، ولم يُكتب فوق تعديله. اضغط شريط المزامنة للمراجعة` : `لم يُحفظ تعديلك على ${bad[0].text}: ${bad[0].bad.error}`, 1);
   if (!good.length || LF.state().wait.length) return; const o = good[0], err = onRota(rota) && RV?.issues.some(i => i.level === 'error' && cellsOf(i).some(([c, d]) => good.some(g => g.column_id === c && g.date === d)));
   toast((good.length > 1 ? `حُفظت ${cnt(good.length, 'خلية', 'خليتان', 'خلايا', 'خلية')} على الخادم` : `${o.doctor_ids.length ? 'حُفظت الخلية: ' + names(o.doctor_ids) : 'أُفرغت الخلية'}، ${dm(o.date)}`) + (err ? '. فيها تعارض يمنع الاعتماد، راجعه في «المراجعة»' : ''));
@@ -747,7 +755,7 @@ function ahead() {
   const [pg, sub, id] = route(), n = now(), r = (a, b) => `/schedule?from=${a}&to=${b}`; if (pg === 'admin') return sub === 'rota' ? ['/rotas/' + +id] : sub ? [] : ['/rotas', '/conflicts'];
   if (!['home', 'doctors', 'departments'].includes(pg)) return []; const [cd] = C.clinicalDay(n); return pg === 'doctors' ? [r(C.addDays(n.date, -1), C.addDays(n.date, 21))] : [r(C.addDays(cd, -1), C.addDays(cd, 1))];
 }
-addEventListener('rota-fresh', e => { const p = e.detail.slice(4), b = p === '/bootstrap'; if (!S.boot || (!b && !gets.includes(p)) || busy()) return; if (typing()) { pend = true; return; } if (b) return void loadBoot().then(() => render(true)).catch(() => {}); S.sched.clear(); render(true); });
+addEventListener('rota-fresh', e => { const p = e.detail.slice(4), b = p === '/bootstrap'; if (!S.boot || (!b && !gets.includes(p)) || busy()) return; if (typing()) { pend = true; return; } if (b) return void loadBoot().then(() => render(true, 1)).catch(() => {}); S.sched.clear(); render(true, 1); });
 async function start() {
   clearTimeout(wt);
   const app = $('#app'); app.className = ''; app.innerHTML = '<div class="wrap" role="status" style="padding-top:20vh;text-align:center"><div class="spin" aria-hidden="true"></div><p class="mut">جارٍ تحميل التطبيق…</p></div>';
