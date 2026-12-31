@@ -1,0 +1,18 @@
+/* ROTA V11 TEST: تقرير قراءة فقط عن الدمج الداخلي (Checkpoint). يشغّله مالك المشروع من المحرر، ولا يحتاج نشرًا.
+   لا يكتب شيئًا في الإعدادات أو Drive أو القاعدة، ولا يطبع مفاتيح أو معرّفات ملفات أو أسماء. */
+function diagV11() {
+  requireV11Lab_();
+  var all = P.getProperties(), st = load(all), d = st.delta || null, line = function (t) { console.log(t); };
+  var when = function (t) { return Utilities.formatDate(new Date(t), 'Asia/Riyadh', 'yyyy-MM-dd HH:mm:ss'); };
+  var made = function (id) { var r = UrlFetchApp.fetch(DRV + '/' + id + '?fields=createdTime,size', { headers: auth(), muteHttpExceptions: true }); return r.getResponseCode() === 200 ? JSON.parse(r.getContentText()) : null; };
+  line('رقم الحفظ ep=' + st.ep + '، rev=' + st.rev + '، آخر حفظ ' + when(st.v));
+  line('فروق لم تُدمج بعد: ' + (d ? d.count + ' من حد أقصى ' + (V11MERGE - 1) + '، حجمها ' + d.text.length + ' حرفًا' : '0'));
+  var base = made(st.files[0][1]); if (!base) { line('خطأ: ملف القاعدة الأساسي غير موجود في Drive'); return; }
+  line('آخر دمج أو حفظ كامل (إنشاء ملف القاعدة الحالي): ' + when(base.createdTime) + '، وبعده ' + (d ? d.count : 0) + ' حفظ بالفروق');
+  (st.junk || []).map(function (id) { return made(id); }).filter(Boolean).map(function (x) { return x.createdTime; }).sort().forEach(function (t) { line('  ملف قاعدة أو نسخة أقدم أُنشئ: ' + when(t)); });
+  // السلامة: فك التشفير يتحقق من الملف كاملًا، ثم تُركّب الفروق كما يفعل الخادم
+  var raw = v11Read(st, all.dbkey), txt = '', i; for (i = 0; i < 15; i++) txt += String.fromCharCode(raw[i]);
+  var page = raw[16] * 256 + raw[17], pages = ((raw[28] * 256 + raw[29]) * 256 + raw[30]) * 256 + raw[31]; if (page === 1) page = 65536;
+  line('سلامة القاعدة بعد الدمج: ' + (txt === 'SQLite format 3' && page * pages === raw.length ? 'سليمة' : 'تحتاج مراجعة') + ' (' + raw.length + ' بايت، ' + pages + ' صفحة)');
+  var o = go({}, all, st, null); line('المحرك فتح القاعدة وقرأها: ' + (o && o.rev === st.rev ? 'نعم، وrev مطابق' : 'تحتاج مراجعة'));
+}
